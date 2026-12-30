@@ -41,6 +41,13 @@
         label: gpt
       register: partition_creation
 
+    # The tasks below overwrite the partition, so make sure that it wasn't there before this run,
+    # unless touching existing partitions was explicitly requested
+    - name: Verify that the partition was just created
+      ansible.builtin.assert:
+        that: partition_creation is changed or not luks_storage_skip_already_partitioned
+        fail_msg: "/dev/{{ luks_storage_device }} already contains a partition, refusing to continue"
+
     # You can monitor the progress on remote machine with cat /proc/<dd PID>/fd/2
     - name: Initialize partition with dummy data (this will take a looong time)
       # via https://wiki.archlinux.org/title/Securely_wipe_disk/Tips_and_tricks#dd_-_advanced_example
@@ -53,19 +60,16 @@
       args:
         executable: /usr/bin/bash
       # This command runs till it encounters "No space left on device"
-      # which causes non-zero exit code
-      # TODO: can we get a false negative here?
-      failed_when: false
+      # which causes non-zero exit code.
+      # Anything else means that the wipe was interrupted or might still be running,
+      # so it's not safe to continue
+      register: luks_storage_partition_wipe
+      failed_when: "'No space left on device' not in luks_storage_partition_wipe.stderr | default('')"
       when: partition_creation.changed and not ansible_check_mode
       # Wait up to a day (yeah...) for the task to finish
       # 60 * 60 * 24
       async: 86400
       poll: 5
-
-    - name: Refresh devices facts
-      ansible.builtin.setup:
-        gather_subset:
-          - devices
 
     - name: Create and open LUKS container
       community.crypto.luks_device:
@@ -73,6 +77,16 @@
         name: "{{ luks_storage_mapper_name }}"
         state: "opened"
         keyfile: "{{ luks_storage_passphrase_path }}"
+
+    # Don't refresh ansible_facts.devices to get the UUID.
+    # The `when` of this block is evaluated again for every task, so as soon as the facts contain
+    # the new partition, all the remaining tasks are skipped
+    - name: Get UUID of the LUKS container
+      ansible.builtin.command:
+        cmd: "cryptsetup luksUUID /dev/{{ luks_storage_device }}{{ luks_storage_partition_suffix }}"
+      check_mode: false
+      changed_when: false
+      register: luks_storage_uuid
 
     - name: Format filesystem
       community.general.filesystem:
@@ -83,7 +97,7 @@
       no_log: true
       community.general.crypttab:
         name: "{{ luks_storage_mapper_name }}"
-        backing_device: "UUID={{ ansible_facts.devices[luks_storage_device].partitions[luks_storage_device + luks_storage_partition_suffix].uuid }}"
+        backing_device: "UUID={{ luks_storage_uuid.stdout }}"
         state: present
         opts: "{{ luks_storage_crypttab_opts }}"
         password: "{{ luks_storage_passphrase_path }}"
