@@ -9,6 +9,7 @@
   gather_facts: false
   pre_tasks:
     - name: Obtain luks_storage_passphrase from Bitwarden
+      no_log: true
       # Throttle to one, so the rbw can keep the password in memory
       throttle: 1
       ansible.builtin.command:
@@ -20,7 +21,8 @@
       when: luks_storage_passphrase | default("") | length < 1
 
     - name: Set luks_storage_passphrase from Bitwarden
-      when: rke2_token | default("") | length < 1
+      no_log: true
+      when: luks_storage_passphrase | default("") | length < 1
       ansible.builtin.set_fact:
         luks_storage_passphrase: "{{ luks_storage_passphrase_bitwarden.stdout }}"
 
